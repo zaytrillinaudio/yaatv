@@ -81,11 +81,12 @@ def _color_source_scale(width: int, height: int) -> str:
 
 
 
-def _pad_filter(width: int, height: int, *, color: str = "black", pixel_format: str = "yuv420p") -> str:
+def _solid_bg_filter(width: int, height: int, *, color: str = "black", pixel_format: str = "yuv420p") -> str:
+    """Artwork composited over a solid-color source (transparent pixels reveal the color)."""
     return (
-        f"{_video_scale(width, height, aspect='decrease')},"
-        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:{color},"
-        f"{_video_tail(pixel_format)}"
+        f"[1:v]{_video_scale(width, height, aspect='decrease')},format=rgba[fg];"
+        f"[0:v]{_color_source_scale(width, height)}[bg];"
+        f"[bg][fg]overlay=(W-w)/2:(H-h)/2,{_video_tail(pixel_format)}[v]"
     )
 
 
@@ -94,7 +95,7 @@ def _background_image_filter(width: int, height: int, *, pixel_format: str = "yu
     return (
         f"[0:v]{_video_scale(width, height, aspect='increase')},"
         f"crop={width}:{height}[bg];"
-        f"[1:v]{_video_scale(width, height, aspect='decrease')}[fg];"
+        f"[1:v]{_video_scale(width, height, aspect='decrease')},format=rgba[fg];"
         f"[bg][fg]overlay=(W-w)/2:(H-h)/2,{_video_tail(pixel_format)}[v]"
     )
 
@@ -105,7 +106,7 @@ def _background_blur_filter(width: int, height: int, *, pixel_format: str = "yuv
         "[0:v]split[s1][s2];"
         f"[s1]{_video_scale(width, height, aspect='increase')},"
         f"crop={width}:{height},boxblur=20:5[bg];"
-        f"[s2]{_video_scale(width, height, aspect='decrease')}[fg];"
+        f"[s2]{_video_scale(width, height, aspect='decrease')},format=rgba[fg];"
         f"[bg][fg]overlay=(W-w)/2:(H-h)/2,{_video_tail(pixel_format)}[v]"
     )
 

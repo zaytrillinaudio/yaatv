@@ -111,6 +111,99 @@ def test_cli_converts_rgb_artwork_to_bt709_limited_values(tmp_path: Path) -> Non
     assert 236 <= sum(v_plane) / len(v_plane) <= 244
 
 
+def test_cli_composites_transparent_png_artwork_onto_bg_color(tmp_path: Path) -> None:
+    """Regression test for #164: transparent PNG artwork must reveal --bg-color.
+
+    A 320x240 fixture (4:3) scales to 1440x1080 centered, so x=100 is the
+    solid-color margin and x=960 is inside the artwork; the fixture's top half
+    is opaque and its bottom half fully transparent (boundary at y=540).
+    """
+    ffmpeg, ffprobe = _require_ffmpeg_tools()
+
+    audio_path = tmp_path / "tone.wav"
+    _write_sine_wave(audio_path)
+
+    rgba_path = tmp_path / "rgba.png"
+    rgba = Image.new("RGBA", (320, 240), (0, 0, 0, 0))
+    for yy in range(120):
+        for xx in range(320):
+            rgba.putpixel((xx, yy), (0, 255, 0, 255))
+    rgba.save(rgba_path)
+
+    output_path = tmp_path / "rgba-output.mp4"
+    stderr = StringIO()
+    exit_code = run(
+        [
+            "--audio", str(audio_path), "--image", str(rgba_path),
+            "--bg-color", "#FF0000", "--output", str(output_path), "--no-warn",
+        ],
+        stdin=StringIO(),
+        stderr=stderr,
+    )
+    assert exit_code == 0, stderr.getvalue()
+    _assert_valid_output(ffmpeg, ffprobe, output_path, expected_size=(1920, 1080), max_duration=3)
+    # Solid-color margin is red, opaque artwork stays green, fully transparent
+    # artwork reveals the red background instead of rendering black.
+    _assert_rgb_close(_sample_rgb(ffmpeg, output_path, 100, 270), (255, 0, 0), "margin")
+    _assert_rgb_close(_sample_rgb(ffmpeg, output_path, 960, 270), (0, 255, 0), "opaque artwork")
+    _assert_rgb_close(_sample_rgb(ffmpeg, output_path, 960, 810), (255, 0, 0), "transparent artwork")
+
+    # Partially transparent artwork blends with the background color.
+    half_path = tmp_path / "half.png"
+    Image.new("RGBA", (320, 240), (255, 255, 255, 128)).save(half_path)
+    half_output = tmp_path / "half-output.mp4"
+    assert run(
+        [
+            "--audio", str(audio_path), "--image", str(half_path),
+            "--bg-color", "#FF0000", "--output", str(half_output), "--no-warn",
+        ],
+        stdin=StringIO(),
+        stderr=StringIO(),
+    ) == 0
+    _assert_rgb_close(_sample_rgb(ffmpeg, half_output, 960, 540), (255, 128, 128), "half-alpha blend")
+
+    # Indexed PNG transparency (tRNS): palette index 0 is black and transparent,
+    # index 1 is opaque green. The transparent half must still reveal the red.
+    indexed_path = tmp_path / "indexed.png"
+    indexed = Image.new("P", (320, 240), 0)
+    indexed.putpalette([0, 0, 0, 0, 255, 0, 0, 0, 255] + [0, 0, 0] * 253)
+    for yy in range(120):
+        for xx in range(320):
+            indexed.putpixel((xx, yy), 1)
+    indexed.save(indexed_path, transparency=0)
+    indexed_output = tmp_path / "indexed-output.mp4"
+    assert run(
+        [
+            "--audio", str(audio_path), "--image", str(indexed_path),
+            "--bg-color", "#FF0000", "--output", str(indexed_output), "--no-warn",
+        ],
+        stdin=StringIO(),
+        stderr=StringIO(),
+    ) == 0
+    _assert_rgb_close(_sample_rgb(ffmpeg, indexed_output, 960, 270), (0, 255, 0), "indexed opaque")
+    _assert_rgb_close(_sample_rgb(ffmpeg, indexed_output, 960, 810), (255, 0, 0), "indexed transparent")
+
+    # Opaque PNG and JPEG artwork keep their existing behavior.
+    for name, image_path in (
+        ("opaque png", tmp_path / "opaque.png"),
+        ("jpeg", tmp_path / "opaque.jpg"),
+    ):
+        Image.new("RGB", (320, 240), (0, 0, 255)).save(
+            image_path, "PNG" if name == "opaque png" else "JPEG"
+        )
+        opaque_output = tmp_path / f"{name.replace(' ', '-')}-output.mp4"
+        assert run(
+            [
+                "--audio", str(audio_path), "--image", str(image_path),
+                "--bg-color", "#FF0000", "--output", str(opaque_output), "--no-warn",
+            ],
+            stdin=StringIO(),
+            stderr=StringIO(),
+        ) == 0
+        _assert_rgb_close(_sample_rgb(ffmpeg, opaque_output, 100, 270), (255, 0, 0), f"{name} margin")
+        _assert_rgb_close(_sample_rgb(ffmpeg, opaque_output, 960, 540), (0, 0, 255), f"{name} artwork")
+
+
 def test_cli_encodes_unicode_filenames_with_ffmpeg(tmp_path: Path) -> None:
     ffmpeg, ffprobe = _require_ffmpeg_tools()
 
@@ -471,6 +564,39 @@ def test_cli_preserves_metadata_and_provenance_in_mov(tmp_path: Path) -> None:
     assert "copyright" not in tags
     assert "owner" not in tags
     assert "publisher" not in tags
+
+
+def _sample_rgb(ffmpeg: str, video_path: Path, x: int, y: int, *, width: int = 1920) -> tuple[int, int, int]:
+    decoded = subprocess.run(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-i",
+            str(video_path),
+            "-vf",
+            "format=rgb24",
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    offset = (y * width + x) * 3
+    return (
+        decoded.stdout[offset],
+        decoded.stdout[offset + 1],
+        decoded.stdout[offset + 2],
+    )
+
+
+def _assert_rgb_close(actual: tuple[int, int, int], expected: tuple[int, int, int], label: str) -> None:
+    # yuv420p round-trip shifts flat interior colors by a few levels.
+    for got, want in zip(actual, expected, strict=True):
+        assert abs(got - want) <= 12, f"{label}: decoded {actual}, expected {expected}"
 
 
 def _probe_format_tags(ffprobe: str, output_path: Path) -> dict[str, str]:

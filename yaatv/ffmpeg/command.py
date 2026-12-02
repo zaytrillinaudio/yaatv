@@ -239,7 +239,7 @@ def build_ffmpeg_command(
         video_filter = (
             f"[0:v]{_video_scale(width, height, aspect='increase')},"
             f"crop={width}:{height}[bg];"
-            f"[1:v]{_video_scale(width, height, aspect='decrease')}[fg];"
+            f"[1:v]{_video_scale(width, height, aspect='decrease')},format=rgba[fg];"
             f"[bg][fg]overlay=(W-w)/2:(H-h)/2,{video_tail}[v]"
         )
         return [
@@ -280,7 +280,7 @@ def build_ffmpeg_command(
             "[0:v]split[s1][s2];"
             f"[s1]{_video_scale(width, height, aspect='increase')},"
             f"crop={width}:{height},boxblur=20:5[bg];"
-            f"[s2]{_video_scale(width, height, aspect='decrease')}[fg];"
+            f"[s2]{_video_scale(width, height, aspect='decrease')},format=rgba[fg];"
             f"[bg][fg]overlay=(W-w)/2:(H-h)/2,{video_tail}[v]"
         )
         return [
@@ -310,15 +310,29 @@ def build_ffmpeg_command(
             ),
         ]
 
+    # Solid background color: composite the artwork over the color instead of
+    # padding with it. pad= only fills the canvas around the image, and the
+    # final format=yuv420p discards alpha, so transparent pixels rendered as
+    # their raw (usually black) RGB values and partial alpha was ignored.
+    # Overlaying an explicit rgba foreground over a solid-color source makes
+    # fully transparent pixels reveal the selected color and partial alpha
+    # blend correctly; opaque artwork is unaffected.
+    color_source = f"color=c={bg_color}:s={width}x{height}:r=1"
+    if output_duration is not None:
+        color_source = f"{color_source}:d={format_seconds(output_duration)}"
     video_filter = (
-        f"{_video_scale(width, height, aspect='decrease')},"
-        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:{bg_color},"
-        f"{video_tail}"
+        f"[1:v]{_video_scale(width, height, aspect='decrease')},format=rgba[fg];"
+        f"[0:v]{_color_source_scale(width, height)}[bg];"
+        f"[bg][fg]overlay=(W-w)/2:(H-h)/2,{video_tail}[v]"
     )
 
     return [
         ffmpeg,
         "-y" if overwrite else "-n",
+        "-f",
+        "lavfi",
+        "-i",
+        color_source,
         "-loop",
         "1",
         "-framerate",
@@ -327,13 +341,14 @@ def build_ffmpeg_command(
         str(image_path),
         "-i",
         str(audio_path),
+        "-filter_complex",
+        video_filter,
         "-map",
-        "0:v:0",
+        "[v]",
         "-map",
-        "1:a:0",
+        "2:a:0",
         *_encode_args(audio_plan, output_profile, low_memory=low_memory),
-        *_filter_output_args(
-            video_filter,
+        *_finish_output_args(
             output_duration,
             output_profile,
             output_path,

@@ -6,7 +6,7 @@ from tests._support import (
     _background_blur_filter,
     _background_image_filter,
     _color_source_scale,
-    _pad_filter,
+    _solid_bg_filter,
     _transcode_plan,
     _video_scale,
     _video_tail,
@@ -48,7 +48,7 @@ def test_media_contract_defines_every_supported_output_size(
     )
 
     assert output_size(resolution, aspect) == expected_size
-    assert command[command.index("-vf") + 1] == _pad_filter(width, height)
+    assert command[command.index("-filter_complex") + 1] == _solid_bg_filter(width, height)
 
 def test_output_profiles_define_supported_container_contracts() -> None:
     assert set(OUTPUT_PROFILES) == {".mp4", ".mov"}
@@ -77,18 +77,44 @@ def test_output_profiles_define_supported_container_contracts() -> None:
         (
             "default mp4",
             {},
-            ["ffmpeg", "-n", "-loop", "1", "-framerate", "1", "-i", "cover.jpg"],
-            "-vf",
-            _pad_filter(1920, 1080),
-            ("0:v:0", "1:a:0"),
+            [
+                "ffmpeg",
+                "-n",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=1920x1080:r=1",
+                "-loop",
+                "1",
+                "-framerate",
+                "1",
+                "-i",
+                "cover.jpg",
+            ],
+            "-filter_complex",
+            _solid_bg_filter(1920, 1080),
+            ("[v]", "2:a:0"),
         ),
         (
             "prores mov",
             {"output_path": Path("out.mov"), "is_prores": True},
-            ["ffmpeg", "-n", "-loop", "1", "-framerate", "1", "-i", "cover.jpg"],
-            "-vf",
-            _pad_filter(1920, 1080, pixel_format="yuv422p10le"),
-            ("0:v:0", "1:a:0"),
+            [
+                "ffmpeg",
+                "-n",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=1920x1080:r=1",
+                "-loop",
+                "1",
+                "-framerate",
+                "1",
+                "-i",
+                "cover.jpg",
+            ],
+            "-filter_complex",
+            _solid_bg_filter(1920, 1080, pixel_format="yuv422p10le"),
+            ("[v]", "2:a:0"),
         ),
         (
             "background image",
@@ -165,7 +191,7 @@ def test_media_contract_command_profiles_preserve_branch_invariants(
 
     if kwargs.get("is_prores"):
         assert command[command.index("-movflags") + 1] == "use_metadata_tags"
-        assert command[command.index("-f") + 1] == "mov"
+        assert command[command.index("-f", command.index("-movflags")) + 1] == "mov"
         assert command[command.index("-pix_fmt") + 1] == "yuv422p10le"
         assert f"encoded_by={YAATV_ENCODER}" in command
     else:
@@ -197,16 +223,16 @@ def test_media_contract_default_output_tail_order(
     )
 
     assert ("-shortest" in command) is expected_shortest
+    assert command.index("-filter_complex") < command.index("-movflags")
     if expected_shortest:
-        assert command.index("-shortest") < command.index("-movflags") < command.index("-vf")
+        assert command.index("-shortest") < command.index("-movflags")
     else:
         assert "-shortest" not in command
-        assert command.index("-movflags") < command.index("-vf")
     if expected_duration is None:
         assert "-t" not in command
     else:
         assert command[command.index("-t") + 1] == expected_duration
-        assert command.index("-vf") < command.index("-t") < len(command) - 1
+        assert command.index("-movflags") < command.index("-t") < len(command) - 1
 
 def test_transcode_command_uses_required_youtube_settings() -> None:
     plan = choose_audio_plan(
@@ -224,9 +250,22 @@ def test_transcode_command_uses_required_youtube_settings() -> None:
         overwrite=False,
     )
 
-    assert command[:8] == ["ffmpeg", "-n", "-loop", "1", "-framerate", "1", "-i", "cover.jpg"]
-    assert command[command.index("-map") + 1] == "0:v:0"
-    assert command[command.index("-map", command.index("-map") + 1) + 1] == "1:a:0"
+    assert command[:12] == [
+        "ffmpeg",
+        "-n",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=2560x1440:r=1",
+        "-loop",
+        "1",
+        "-framerate",
+        "1",
+        "-i",
+        "cover.jpg",
+    ]
+    assert command[command.index("-map") + 1] == "[v]"
+    assert command[command.index("-map", command.index("-map") + 1) + 1] == "2:a:0"
     assert command[command.index("-c:v") + 1] == "libx264"
     assert command[command.index("-profile:v") + 1] == "high"
     assert command[command.index("-preset") + 1] == "slow"
@@ -240,14 +279,9 @@ def test_transcode_command_uses_required_youtube_settings() -> None:
     assert command[command.index("-af") + 1] == "apad=pad_dur=2"
     assert "-shortest" in command
     assert command[command.index("-movflags") + 1] == "+faststart"
-    assert command[command.index("-vf") + 1] == (
-        f"{_video_scale(2560, 1440, aspect='decrease')},"
-        "pad=2560:1440:(ow-iw)/2:(oh-ih)/2:black,"
-        "format=yuv420p,"
-        "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709"
-    )
+    assert command[command.index("-filter_complex") + 1] == _solid_bg_filter(2560, 1440)
 
-def test_background_color_changes_default_pad_color() -> None:
+def test_background_color_changes_solid_background() -> None:
     plan = choose_audio_plan(
         AudioMetadata(codec="flac", bitrate=900_000, sample_rate=44_100, artist=None, title=None),
         pad=0,
@@ -264,11 +298,10 @@ def test_background_color_changes_default_pad_color() -> None:
         bg_color="0xffffff",
     )
 
-    assert command[command.index("-vf") + 1] == (
-        f"{_video_scale(1920, 1080, aspect='decrease')},"
-        "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:0xffffff,"
-        "format=yuv420p,"
-        "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709"
+    assert command[command.index("-f") + 1] == "lavfi"
+    assert command[command.index("-i") + 1] == "color=c=0xffffff:s=1920x1080:r=1"
+    assert command[command.index("-filter_complex") + 1] == _solid_bg_filter(
+        1920, 1080, color="0xffffff"
     )
 
 def test_square_command_uses_square_canvas() -> None:
@@ -287,12 +320,7 @@ def test_square_command_uses_square_canvas() -> None:
         overwrite=False,
     )
 
-    assert command[command.index("-vf") + 1] == (
-        f"{_video_scale(1080, 1080, aspect='decrease')},"
-        "pad=1080:1080:(ow-iw)/2:(oh-ih)/2:black,"
-        "format=yuv420p,"
-        "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709"
-    )
+    assert command[command.index("-filter_complex") + 1] == _solid_bg_filter(1080, 1080)
 
 def test_vertical_background_blur_command_uses_vertical_canvas() -> None:
     plan = choose_audio_plan(
@@ -315,7 +343,7 @@ def test_vertical_background_blur_command_uses_vertical_canvas() -> None:
         "[0:v]split[s1][s2];"
         f"[s1]{_video_scale(1080, 1920, aspect='increase')},"
         "crop=1080:1920,boxblur=20:5[bg];"
-        f"[s2]{_video_scale(1080, 1920, aspect='decrease')}[fg];"
+        f"[s2]{_video_scale(1080, 1920, aspect='decrease')},format=rgba[fg];"
         "[bg][fg]overlay=(W-w)/2:(H-h)/2,"
         "format=yuv420p,"
         "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709[v]"
@@ -361,7 +389,7 @@ def test_background_image_command_overlays_cover_on_background() -> None:
     assert command[command.index("-filter_complex") + 1] == (
         f"[0:v]{_video_scale(1920, 1080, aspect='increase')},"
         "crop=1920:1080[bg];"
-        f"[1:v]{_video_scale(1920, 1080, aspect='decrease')}[fg];"
+        f"[1:v]{_video_scale(1920, 1080, aspect='decrease')},format=rgba[fg];"
         "[bg][fg]overlay=(W-w)/2:(H-h)/2,"
         "format=yuv420p,"
         "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709[v]"
@@ -391,7 +419,7 @@ def test_background_blur_command_splits_cover_image() -> None:
         "[0:v]split[s1][s2];"
         f"[s1]{_video_scale(1920, 1080, aspect='increase')},"
         "crop=1920:1080,boxblur=20:5[bg];"
-        f"[s2]{_video_scale(1920, 1080, aspect='decrease')}[fg];"
+        f"[s2]{_video_scale(1920, 1080, aspect='decrease')},format=rgba[fg];"
         "[bg][fg]overlay=(W-w)/2:(H-h)/2,"
         "format=yuv420p,"
         "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709[v]"
@@ -497,13 +525,10 @@ def test_prores_command_uses_correct_encoder_settings() -> None:
     assert command[command.index("-ar") + 1] == "48000"
     assert "-b:a" not in command
     assert "-profile:a" not in command
-    assert command[command.index("-f") + 1] == "mov"
+    assert command[command.index("-f", command.index("-movflags")) + 1] == "mov"
     assert command[command.index("-movflags") + 1] == "use_metadata_tags"
-    assert command[command.index("-vf") + 1] == (
-        f"{_video_scale(1920, 1080, aspect='decrease')},"
-        "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,"
-        "format=yuv422p10le,"
-        "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709"
+    assert command[command.index("-filter_complex") + 1] == _solid_bg_filter(
+        1920, 1080, pixel_format="yuv422p10le"
     )
 
 def test_prores_background_image_uses_yuv422_overlay() -> None:
@@ -527,7 +552,7 @@ def test_prores_background_image_uses_yuv422_overlay() -> None:
 
     assert command[command.index("-c:v") + 1] == "prores_ks"
     assert command[command.index("-pix_fmt") + 1] == "yuv422p10le"
-    assert command[command.index("-f") + 1] == "mov"
+    assert command[command.index("-f", command.index("-movflags")) + 1] == "mov"
     assert command[command.index("-filter_complex") + 1].endswith(
         "format=yuv422p10le,"
         "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709[v]"
@@ -575,8 +600,7 @@ def test_user_image_scaling_uses_lanczos(mode: str) -> None:
         bg_blur=mode == "blurred",
     )
 
-    filter_option = "-filter_complex" if mode != "cover" else "-vf"
-    filter_graph = command[command.index(filter_option) + 1]
+    filter_graph = command[command.index("-filter_complex") + 1]
     assert "flags=lanczos" in filter_graph
     if mode in {"background", "blurred"}:
         assert filter_graph.count("flags=lanczos") == 2

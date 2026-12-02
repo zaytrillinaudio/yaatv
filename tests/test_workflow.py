@@ -569,7 +569,8 @@ def test_run_quick_mode_dry_run_uses_classified_files(
     command = stderr.getvalue()
     assert str(image_path) in command
     assert str(audio_path) in command
-    assert "pad=2560:1440:(ow-iw)/2:(oh-ih)/2:black" in command
+    assert "color=c=black:s=2560x1440:r=1" in command
+    assert "overlay=(W-w)/2:(H-h)/2" in command
     assert str(tmp_path / "Artist - Title.mp4") in command
 
 
@@ -612,7 +613,8 @@ def test_run_dry_run_uses_selected_aspect(
     ) == 0
     command = stderr.getvalue()
     assert _video_scale(1080, 1920, aspect="decrease") in command
-    assert "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black" in command
+    assert "color=c=black:s=1080x1920:r=1" in command
+    assert "overlay=(W-w)/2:(H-h)/2" in command
 
 
 
